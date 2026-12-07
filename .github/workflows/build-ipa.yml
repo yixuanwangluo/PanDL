@@ -1,0 +1,73 @@
+name: Build unsigned IPA
+
+# 推送到 main 分支或手动触发时，在云端 Mac 上编出未签名的 .ipa。
+# 工程本身不带任何签名配置（CODE_SIGNING_ALLOWED=NO），
+# 编出的 .ipa 是未签名的，下载后用自己的证书通过 ESign / Scarlet /
+# AltStore 等工具自签安装。
+#
+# 注意：本工作流会自动定位 .xcodeproj（不管它在仓库根目录还是子目录里），
+# 并用 xcodebuild build（不用 archive）编出未签名 .app 再打包，
+# archive + 不签名在某些 Xcode 版本上会直接失败。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show repo layout
+        run: |
+          echo "=== repo tree ==="
+          find . -type f -not -path './.git/*' | sort
+          echo "=== xcodeproj files ==="
+          find . -name "*.xcodeproj" -maxdepth 4
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Locate project
+        id: proj
+        run: |
+          PROJ=$(find . -name "*.xcodeproj" -maxdepth 4 | head -n 1)
+          if [ -z "$PROJ" ]; then
+            echo "ERROR: no .xcodeproj found in repo"
+            exit 1
+          fi
+          echo "Found project: $PROJ"
+          echo "project=$PROJ" >> "$GITHUB_OUTPUT"
+          echo "=== schemes in project ==="
+          xcodebuild -list -project "$PROJ"
+
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project "${{ steps.proj.outputs.project }}" \
+            -scheme PanDL \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/PanDL.app"
+          ls -la "$APP_PATH"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r PanDL-unsigned.ipa Payload
+          ls -lh PanDL-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: PanDL-unsigned
+          path: PanDL-unsigned.ipa
+          if-no-files-found: error
